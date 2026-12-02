@@ -669,6 +669,35 @@ export async function sendOrderConfirmationEmail(
   }
 }
 
+export async function sendNewOrderAlertEmail(
+  payload: Payload,
+  order: { id: number | string; orderNumber: string; market: SeoMarket; customerName: string; paymentStatus: string; total: number; currency: string },
+): Promise<void> {
+  const subject = `Nova encomenda recebida — ${order.orderNumber}`
+  const payment = order.paymentStatus === 'paid' ? 'Pagamento confirmado' : 'Pagamento pendente'
+  const url = `${storefrontOrigin(order.market)}/admin/encomendas/${encodeURIComponent(String(order.id))}`
+  const html = `<p>Uma nova encomenda foi criada.</p>
+    <p><strong>Encomenda:</strong> ${escapeHtml(order.orderNumber)}<br>
+    <strong>Cliente:</strong> ${escapeHtml(order.customerName)}<br>
+    <strong>Mercado:</strong> ${escapeHtml(order.market)}<br>
+    <strong>Total:</strong> ${escapeHtml(formatOrderMoney(order.total, order.currency, 'pt'))}<br>
+    <strong>Pagamento:</strong> ${payment}</p>
+    <p><a href="${url}">Ver encomenda na administração</a></p>`
+
+  if (!process.env.RESEND_API_KEY) {
+    console.log(`[email:not-configured] would send new-order alert for ${order.orderNumber}`)
+    return
+  }
+
+  await Promise.all(['orders@usemewithstyle.shop', 'raisa.bandeira@usemewithstyle.shop'].map(async (to) => {
+    try {
+      await payload.sendEmail({ to, subject, html })
+    } catch (err) {
+      payload.logger.error({ event: 'new_order_alert_failed', orderId: order.id, recipient: to, err })
+    }
+  }))
+}
+
 // Shipped/delivered status emails (2026-08-01 request: "the buttons we use
 // for mark as shipped and marked as delivered should automatically send
 // customer updates via email and whatsapp" -- previously only the WhatsApp

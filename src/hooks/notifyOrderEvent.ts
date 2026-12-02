@@ -1,7 +1,7 @@
 import type { CollectionAfterChangeHook, Payload } from 'payload'
 
 import { buildTrackingUrl, trackingProviderFor } from '../lib/messaging'
-import { sendOrderConfirmationEmail, sendOrderStatusEmail } from '../lib/email'
+import { sendNewOrderAlertEmail, sendOrderConfirmationEmail, sendOrderStatusEmail } from '../lib/email'
 import type { OrderConfirmationItemInput } from '../lib/email'
 import { generateInternalInvoiceForOrder, orderInvoiceInput } from '../lib/internalInvoice'
 import { issueVeroInvoiceForOrder } from '../lib/veroInvoice'
@@ -34,6 +34,17 @@ function afterCommit(payload: Payload, orderId: number | string, task: (order: R
 // Customer order communication is email-only. Telephone numbers remain on
 // orders for exceptional staff-initiated contact, but order events never
 // automatically send or queue WhatsApp messages.
+export function shouldAlertStaffAboutOrder(
+  operation: 'create' | 'update',
+  order: { paymentMethod?: string | null; paymentStatus?: string | null; status?: string | null },
+  previousOrder?: { paymentStatus?: string | null } | null,
+): boolean {
+  if (order.status === 'cancelled') return false
+  const onlinePayment = ['stripe', 'paypal', 'mbway', 'multicaixa_express'].includes(order.paymentMethod ?? '')
+  if (operation === 'create') return !onlinePayment || order.paymentStatus === 'paid'
+  return onlinePayment && previousOrder?.paymentStatus !== 'paid' && order.paymentStatus === 'paid'
+}
+
 export const notifyOrderEvent: CollectionAfterChangeHook = async ({
   doc,
   previousDoc,
@@ -42,6 +53,28 @@ export const notifyOrderEvent: CollectionAfterChangeHook = async ({
   context,
 }) => {
   if (context?.returnReplacement === true) return
+  if (shouldAlertStaffAboutOrder(operation, doc, previousDoc)) {
+    // A fresh read outside the write transaction ensures the order is visible
+    // before staff receive a link to it. Manual payment may still be pending.
+    void (async () => {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 500 : 1500))
+        const order = await req.payload.findByID({ collection: 'orders', id: doc.id, overrideAccess: true, depth: 0 }).catch(() => null)
+        if (!order) continue
+        await sendNewOrderAlertEmail(req.payload, {
+          id: order.id,
+          orderNumber: order.orderNumber || String(order.id),
+          market: order.market,
+          customerName: order.customerName,
+          paymentStatus: order.paymentStatus || 'pending',
+          total: order.total,
+          currency: order.currency,
+        })
+        return
+      }
+      req.payload.logger.warn({ event: 'new_order_alert_order_not_visible', orderId: doc.id })
+    })().catch((err) => req.payload.logger.error({ event: 'new_order_alert_failed', orderId: doc.id, err }))
+  }
   const justShipped = operation === 'update' && previousDoc?.status !== 'shipped' && doc.status === 'shipped'
   const justDelivered = operation === 'update' && previousDoc?.status !== 'delivered' && doc.status === 'delivered'
   // Order-confirmation email fires on the paid transition, not on create.
