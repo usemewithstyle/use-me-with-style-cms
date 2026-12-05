@@ -28,6 +28,18 @@ if (process.env.CI && !adminUrl) {
   throw new Error('CI requires TEST_POSTGRES_URL pointing to a disposable PostgreSQL service; migrations must not be skipped.')
 }
 
+// `pool.end()` resolves as soon as the pool has asked its clients to close,
+// before Postgres has finished tearing those backends down. The DROP DATABASE
+// ... WITH (FORCE) below can then terminate a backend whose socket is still
+// open, and the server's 57P01 notice arrives on a client the pool no longer
+// listens to -- an unhandled 'error' event that fails whichever test happens
+// to be running (seen intermittently in CI since 2026-10). That notice is the
+// expected outcome of our own teardown, so swallow exactly that code and keep
+// every other error loud.
+function ignoreTeardownTermination(error: Error & { code?: string }) {
+  if (error.code !== '57P01') throw error
+}
+
 async function withDatabase(run: (client: pg.Pool) => Promise<void>) {
   if (!adminUrl) return
   const adminPool = new pg.Pool({ connectionString: adminUrl })
@@ -36,6 +48,7 @@ async function withDatabase(run: (client: pg.Pool) => Promise<void>) {
   const databaseUrl = new URL(adminUrl)
   databaseUrl.pathname = `/${database}`
   const pool = new pg.Pool({ connectionString: databaseUrl.toString() })
+  pool.on('connect', (client) => client.on('error', ignoreTeardownTermination))
   try { await run(pool) } finally {
     await pool.end()
     await adminPool.query(`DROP DATABASE "${database}" WITH (FORCE)`)
