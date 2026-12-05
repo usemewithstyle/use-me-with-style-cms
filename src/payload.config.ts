@@ -76,7 +76,21 @@ const isPostgres = databaseUrl.startsWith('postgres://') || databaseUrl.startsWi
 // before `next start` on every container start. Do not remove that without
 // confirming migrations are actually applying some other way first. ***
 const db = isPostgres
-  ? postgresAdapter({ pool: { connectionString: databaseUrl }, prodMigrations: migrations })
+  ? postgresAdapter({
+      // Fail fast instead of hanging forever. Without these, a stalled process
+      // or database leaves every request (storefront, inventory cron) waiting
+      // with no error until the caller gives up -- see the 2026-12-05
+      // incident note in docs/operations-observability.md.
+      pool: {
+        connectionString: databaseUrl,
+        max: 10,
+        connectionTimeoutMillis: 10_000,
+        idleTimeoutMillis: 30_000,
+        statement_timeout: 60_000,
+        idle_in_transaction_session_timeout: 60_000,
+      },
+      prodMigrations: migrations,
+    })
   : sqliteAdapter({
       client: { url: databaseUrl },
       transactionOptions: { behavior: 'immediate' },

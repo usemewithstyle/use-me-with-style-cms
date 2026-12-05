@@ -39,6 +39,7 @@ async function postMetaEvent(body: MetaEventBody, userData: Record<string, strin
     const response = await fetch(`https://graph.facebook.com/v23.0/${encodeURIComponent(pixelId)}/events?access_token=${encodeURIComponent(accessToken)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(10_000),
       body: JSON.stringify({
         data: [{ event_name: body.eventName, event_time: Math.floor(Date.now() / 1000), event_id: body.eventId, action_source: 'website', event_source_url: body.eventSourceUrl, user_data: userData, custom_data: body.customData || {} }],
         ...(process.env.META_TEST_EVENT_CODE ? { test_event_code: process.env.META_TEST_EVENT_CODE } : {}),
