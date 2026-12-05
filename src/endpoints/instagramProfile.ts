@@ -14,6 +14,7 @@ export const instagramProfileEndpoint: Endpoint = {
     const fields = 'id,username,name,profile_pic,is_verified_user'
     const response = await fetch(`https://${host}/v23.0/${encodeURIComponent(handle)}?fields=${fields}&access_token=${encodeURIComponent(token)}`, {
       cache: 'no-store',
+      signal: AbortSignal.timeout(10_000),
     })
     if (!response.ok) return Response.json({ username: handle, name: handle, profile_pic: null }, { status: 200, headers: { 'Cache-Control': 'private, no-store' } })
     const data = await response.json() as Record<string, unknown>

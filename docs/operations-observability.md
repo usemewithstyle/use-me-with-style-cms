@@ -56,3 +56,18 @@ Set `OPS_CMS_URL` in GitHub Actions to the new CMS origin. `OPS_PROTECTED_PREVIE
 The November 23 recovery rehearsal used the Keychain entry `UseMeWithStyle-GitHub-Database-Backup`. José confirmed that Raisa received the recovery passphrase through their private channel. Keep the recovery key separate from the encrypted artifact.
 
 To rebuild the Railway timer, copy `ops/inventory-cleanup.Dockerfile` as `Dockerfile` and `scripts/release-expired-reservations.mjs` into an empty directory. Upload that directory with `railway up <directory> --path-as-root --service inventory-cleanup --environment production` from the linked project. Keep the service’s five-minute cron schedule and restart policy `NEVER`. The worker runs with `--inventory-only` so the timer cannot trigger the messaging queue.
+
+## Incident note: CMS memory exhaustion (2026-12-04 and 2026-12-05)
+
+Symptom: every `inventory-cleanup` run failed with `The operation was aborted due to timeout` (`inventory_cleanup_cron_failed`, `durationMs ≈ 15000`) and the storefront stopped loading data. The cron was only the first alarm: the CMS web service itself had stopped answering.
+
+Cause: the CMS container is limited to 1 GB of memory. Its memory crept up (most likely native memory from per-visitor Instagram thumbnail rendering; not yet proven with a heap snapshot) with storefront traffic until it sat at the cap; Node then spent its CPU on garbage collection, Postgres connections timed out (`Connection terminated unexpectedly` in the CMS, `canceling authentication due to timeout` in Postgres, which itself was healthy), and requests hung instead of failing. Because the process never exited, Railway's `ON_FAILURE` restart policy never fired. A manual restart recovered it both times.
+
+Guards now in place:
+
+- `next start` runs with `--max-old-space-size=640` and `MALLOC_ARENA_MAX=2`, so a runaway heap exits the process (and Railway restarts it) instead of freezing it. Raise the heap value if the service's memory limit is raised.
+- The Postgres pool has connect, idle, statement and idle-in-transaction timeouts, so a stall becomes an error rather than a hang.
+- Outbound Meta and Instagram calls time out after 10 seconds.
+- Instagram feed thumbnails are rendered with sharp's cache disabled and a single thread, and the last 48 rendered thumbnails are kept in memory instead of being re-rendered for every visitor.
+
+If it happens again: check the CMS service's memory graph in Railway first. Memory flat at the limit with steady CPU means the same failure; restart the service, then investigate what grew.

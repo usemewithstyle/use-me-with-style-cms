@@ -9,7 +9,7 @@
     "build": "cross-env NODE_OPTIONS=--no-deprecation payload generate:importmap && cross-env NODE_OPTIONS=--no-deprecation next build",
     "dev": "npm run db:local:sync && cross-env NODE_OPTIONS=--no-deprecation next dev",
     "devsafe": "rm -rf .next && npm run db:local:sync && cross-env NODE_OPTIONS=--no-deprecation next dev",
-    "start": "cross-env NODE_OPTIONS=--no-deprecation payload migrate && cross-env NODE_OPTIONS=--no-deprecation next start",
+    "start": "cross-env NODE_OPTIONS=--no-deprecation payload migrate && cross-env NODE_OPTIONS=\"--no-deprecation --max-old-space-size=640\" MALLOC_ARENA_MAX=2 next start",
     "lint": "cross-env NODE_OPTIONS=--no-deprecation eslint .",
     "test": "tsx --test tests/*.test.ts tests/*.test.mjs",
     "test:migrations:postgres": "tsx --test tests/postgresMigrations.test.ts",

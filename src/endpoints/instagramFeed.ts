@@ -32,6 +32,27 @@ const DEFAULT_LIMIT = 6
 const CACHE_TTL_MS = 15 * 60 * 1000
 let cache: { posts: InstagramPost[]; fetchedAt: number } | null = null
 
+// The CMS runs in a 1 GB container. libvips' own operation cache and
+// per-core threads hold on to native memory that never shows up in the JS
+// heap, and re-rendering thumbnails for every storefront visitor is the most
+// likely source of the memory creep behind the 2026-12-04/05 incidents. Keep sharp lean
+// and remember a small number of rendered thumbnails instead of re-rendering
+// the same handful of feed images for every visitor.
+sharp.cache(false)
+sharp.concurrency(1)
+const THUMBNAIL_CACHE_MAX = 48
+const thumbnailCache = new Map<string, Buffer>()
+
+function rememberThumbnail(key: string, thumbnail: Buffer) {
+  thumbnailCache.delete(key)
+  thumbnailCache.set(key, thumbnail)
+  while (thumbnailCache.size > THUMBNAIL_CACHE_MAX) {
+    const oldest = thumbnailCache.keys().next().value
+    if (oldest === undefined) break
+    thumbnailCache.delete(oldest)
+  }
+}
+
 async function fetchFromGraphApi(limit: number): Promise<InstagramPost[]> {
   const token = process.env.INSTAGRAM_ACCESS_TOKEN
   const igId = process.env.INSTAGRAM_PAGE_ID
@@ -41,7 +62,7 @@ async function fetchFromGraphApi(limit: number): Promise<InstagramPost[]> {
   const graphHost = instagramLoginToken ? 'graph.instagram.com' : 'graph.facebook.com'
   const resource = instagramLoginToken ? 'me' : igId
   const url = `https://${graphHost}/${INSTAGRAM_GRAPH_VERSION}/${resource}/media?fields=${INSTAGRAM_GRAPH_FIELDS}&limit=${limit}&access_token=${encodeURIComponent(token ?? '')}`
-  const res = await fetch(url)
+  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) })
   if (!res.ok) {
     throw new Error(`Instagram Graph API responded ${res.status}: ${await res.text()}`)
   }
@@ -177,14 +198,22 @@ export const instagramFeedEndpoints: Endpoint[] = [
       if (!post) return new Response('Not found', { status: 404 })
 
       try {
-        const upstream = await fetch(post.imageUrl, { headers: { accept: 'image/*' } })
-        if (!upstream.ok) return new Response('Image unavailable', { status: 502 })
-        const source = Buffer.from(await upstream.arrayBuffer())
-        const thumbnail = await sharp(source)
-          .resize({ width, withoutEnlargement: true })
-          .webp({ quality: 78 })
-          .toBuffer()
-        return new Response(thumbnail, {
+        const cacheKey = `${mediaId}:${width}`
+        let thumbnail = thumbnailCache.get(cacheKey)
+        if (!thumbnail) {
+          const upstream = await fetch(post.imageUrl, {
+            headers: { accept: 'image/*' },
+            signal: AbortSignal.timeout(10_000),
+          })
+          if (!upstream.ok) return new Response('Image unavailable', { status: 502 })
+          const source = Buffer.from(await upstream.arrayBuffer())
+          thumbnail = await sharp(source)
+            .resize({ width, withoutEnlargement: true })
+            .webp({ quality: 78 })
+            .toBuffer()
+          rememberThumbnail(cacheKey, thumbnail)
+        }
+        return new Response(new Uint8Array(thumbnail), {
           headers: {
             'Content-Type': 'image/webp',
             'Cache-Control': 'public, max-age=31536000, immutable',
